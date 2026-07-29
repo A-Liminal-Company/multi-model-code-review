@@ -1,0 +1,30 @@
+# Local Postgres for development, so you don't have to install one.
+#
+#   docker compose up -d
+#
+# Then in .env:
+#   DATABASE_URL="postgresql://postgres:postgres@localhost:5432/code_review"
+#
+# Credentials are deliberately boring — this is a throwaway local database and
+# is not exposed beyond localhost. Do not reuse this compose file in production.
+services:
+  postgres:
+    image: postgres:18
+    container_name: code-review-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: code_review
+    ports:
+      - "5432:5432"
+    volumes:
+      - code-review-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  code-review-pgdata:

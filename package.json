@@ -8,6 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "setup": "tsx scripts/check-setup.ts",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

@@ -92,31 +92,114 @@ always-on container.
 
 ---
 
-## Setup
+## Getting it running from nothing
 
-Node 22+ and Postgres.
+You need three things: **Node 22+**, a **Postgres database**, and an
+**OpenRouter API key**. No database is bundled — you bring your own, and any
+Postgres works.
+
+At any point, run this to see exactly what's still missing:
+
+```bash
+npm run setup
+```
+
+It checks your Node version, your `.env`, whether the database is reachable, and
+whether migrations have run — and prints the specific command to fix whatever
+isn't ready.
+
+### 1. Install
 
 ```bash
 npm install
 cp .env.example .env
-createdb code_review_dev
-npx prisma generate && npx prisma migrate deploy
+```
+
+### 2. Get a Postgres database
+
+Pick whichever fits. All three are equally supported.
+
+**Docker — easiest, nothing to install beyond Docker itself:**
+
+```bash
+docker compose up -d
+```
+
+Then in `.env`:
+
+```
+DATABASE_URL="postgresql://postgres:postgres@localhost:5432/code_review"
+```
+
+**Postgres you already run locally:**
+
+```bash
+createdb code_review
+```
+
+```
+DATABASE_URL="postgresql://YOUR_USERNAME@localhost:5432/code_review"
+```
+
+**Hosted, free tiers available** — [Neon](https://neon.tech),
+[Supabase](https://supabase.com), or [Railway](https://railway.com). Create a
+Postgres instance and paste its connection string into `DATABASE_URL`. Nothing
+else changes.
+
+### 3. Get an OpenRouter key
+
+Create one at [openrouter.ai/keys](https://openrouter.ai/keys) and add it as
+`OPENROUTER_API_KEY`.
+
+**Set a spend limit on the key.** One submission bills *every* selected model,
+so six reviewers is six charges. OpenRouter lets you cap a key's monthly spend —
+do that before pointing it at anything large.
+
+### 4. Set an access secret
+
+```bash
+openssl rand -hex 32
+```
+
+Add it as `APP_ACCESS_SECRET`. This gates the whole app. If it's empty, every
+route returns 503, which reads as a broken app rather than a missing setting.
+
+### 5. Create the tables and start
+
+```bash
+npx prisma generate
+npx prisma migrate deploy
 npm run dev
 ```
 
+Open `http://localhost:3000/?secret=<your APP_ACCESS_SECRET>` once. That sets an
+httpOnly cookie, and every later visit works without the query string. You'll
+need to do it once per browser and per device.
+
+### Environment variables
+
 | Variable | Required | Notes |
 |---|---|---|
-| `OPENROUTER_API_KEY` | **Yes** | [openrouter.ai/keys](https://openrouter.ai/keys). Powers every reviewer. **Set a spend limit** — one submission bills every selected model. |
-| `APP_ACCESS_SECRET` | **Yes** | Gates the whole app. `openssl rand -hex 32`. Unset means every route returns 503, which reads as a broken app rather than a missing setting. |
-| `DATABASE_URL` | Yes | Postgres connection string. |
+| `DATABASE_URL` | **Yes** | Postgres connection string. You supply the database. |
+| `OPENROUTER_API_KEY` | **Yes** | Powers every reviewer. Set a spend limit. |
+| `APP_ACCESS_SECRET` | **Yes** | Gates the app. Empty means 503 on every route. |
 | `ANTHROPIC_API_KEY` | No | Only if you repoint the Claude entry in `src/lib/models.ts` at the Anthropic API directly. |
 | `REVIEW_REQUEST_TIMEOUT_MS` | No | Per-attempt socket timeout. Default 45000. |
 | `REVIEW_DEADLINE_MS` | No | Hard ceiling per model, retries included. Default 90000. |
 
-Visit `/?secret=<APP_ACCESS_SECRET>` once to set the access cookie.
-
 Access is a single shared secret — enough to keep an internal tool off the open
-internet, not a substitute for real auth. Submitted code is stored in plaintext.
+internet, not a substitute for real auth. Submitted code is stored in plaintext
+in your database.
+
+### Deploying
+
+The Railway button above provisions the app and a Postgres database together,
+and injects `DATABASE_URL` for you — you supply the other two variables.
+
+Deploying elsewhere works too, with one constraint: **this is built for a single
+always-on container, not serverless.** A six-model review takes 27–90s, beyond
+typical function limits, and the rate limiter holds state in process memory, so
+each serverless instance would keep its own copy of the budget.
 
 ## Reviewers
 
@@ -137,6 +220,7 @@ still exists, still supports tools, and has more than one provider.
 ## Commands
 
 ```bash
+npm run setup          # check what still needs configuring
 npm run dev            # development server
 npm test               # vitest
 npm run lint           # eslint
