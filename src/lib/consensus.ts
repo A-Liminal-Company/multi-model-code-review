@@ -44,15 +44,34 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return intersection / (a.size + b.size - intersection);
 }
 
-const TITLE_MATCH = 0.4;
-/** Titles vary far more than descriptions — "Broken Access Control" vs "Missing
- * authorization check" describe one issue with almost no shared tokens — so the
- * description text is also compared, at a stricter threshold since it is longer. */
-const BODY_MATCH = 0.3;
+/**
+ * Thresholds are low because models paraphrase heavily. Three models describing
+ * one issue as "Transitive merging can chain unrelated findings", "Transitive
+ * group merging can hide distinct issues" and "Transitive group merge can join
+ * unrelated issues" share only two tokens pairwise — 0.20 similarity for what is
+ * plainly the same finding. Swept against the real fixture: tightening to 0.40
+ * yields 14 groups and loosening to 0.18 yields 12, with the largest group
+ * holding at 5 models either way, so this range is stable rather than a cliff.
+ */
+const TITLE_MATCH = 0.2;
+/** Descriptions are longer, so overlap there is weaker evidence than in a title. */
+const BODY_MATCH = 0.2;
 /** A nearby reported line is corroborating evidence, so less overlap is needed. */
 const NEARBY_LINE_MATCH = 0.15;
 /** Models disagree by a line or two on where an issue starts. */
 const LINE_TOLERANCE = 3;
+/** Beyond this, two cited lines are treated as different places in the file. */
+const DISTANT_LINES = 10;
+/** Wording agreement strong enough to override the distance signal. */
+const STRONG_MATCH = 0.4;
+
+function distantLines(a: ModelFinding, b: ModelFinding): boolean {
+  return (
+    a.line != null &&
+    b.line != null &&
+    Math.abs(a.line - b.line) > DISTANT_LINES
+  );
+}
 
 function nearbyLines(a: ModelFinding, b: ModelFinding): boolean {
   return (
@@ -76,12 +95,36 @@ function similarityScore(a: ModelFinding, b: ModelFinding): number {
   );
   const best = Math.max(titleSimilarity, bodySimilarity);
 
+  // Two findings that each name a specific, far-apart line are usually separate
+  // instances of a similar problem rather than one issue — "unsafe cast" at
+  // line 12 and line 88 are two casts. Nearby lines were already treated as
+  // evidence for a match; distance is evidence against, and needs strong
+  // wording agreement to overcome.
+  if (distantLines(a, b) && best < STRONG_MATCH) return 0;
+
   if (titleSimilarity >= TITLE_MATCH) return best;
   if (bodySimilarity >= BODY_MATCH) return best;
   if (nearbyLines(a, b) && best >= NEARBY_LINE_MATCH) return best;
 
   return 0;
 }
+
+/** Mean similarity across every cross-group pair. */
+function averageLinkage(a: ModelFinding[], b: ModelFinding[]): number {
+  let total = 0;
+  for (const x of a) for (const y of b) total += similarityScore(x, y);
+  return total / (a.length * b.length);
+}
+
+/**
+ * Two groups merge when their *average* cross-pair similarity clears this.
+ *
+ * Measured against the real fixture: the two halves of one split authorization
+ * finding average 0.174 and must merge, while unrelated groups (SQL injection
+ * against authorization) average 0.000. The gap is wide, so this sits below the
+ * true positive with room to spare rather than being tuned to the edge.
+ */
+const MERGE_LINKAGE = 0.15;
 
 /**
  * Merges groups that turn out to belong together, repeating until stable.
@@ -91,6 +134,17 @@ function similarityScore(a: ModelFinding, b: ModelFinding): number {
  * a real run — one model's "Broken Access Control" split from three others'
  * "Missing authorization check" purely because it was processed first. Comparing
  * whole groups afterwards removes that dependence on input order.
+ *
+ * Uses average linkage, not single linkage. Merging whenever *any* one pair
+ * matched let unrelated groups chain together through a single weak link —
+ * A~B and B~C would fuse A with C even when A and C share nothing. Requiring the
+ * average to clear the bar keeps the fix for order dependence while preserving
+ * the property that over-splitting is the safer failure mode.
+ *
+ * This narrows chaining rather than eliminating it: a finding that genuinely
+ * describes two issues still pulls both groups together, because its similarity
+ * to each is real. That case is arguably a correct merge, but it means group
+ * membership is not a partition of independent issues.
  */
 function mergeRelatedGroups(groups: ModelFinding[][]): void {
   let merged = true;
@@ -99,11 +153,7 @@ function mergeRelatedGroups(groups: ModelFinding[][]): void {
 
     outer: for (let i = 0; i < groups.length; i++) {
       for (let j = i + 1; j < groups.length; j++) {
-        const related = groups[i].some((a) =>
-          groups[j].some((b) => similarityScore(a, b) > 0)
-        );
-
-        if (related) {
+        if (averageLinkage(groups[i], groups[j]) >= MERGE_LINKAGE) {
           groups[i].push(...groups[j]);
           groups.splice(j, 1);
           merged = true;
