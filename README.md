@@ -18,7 +18,7 @@ behind it. Something only one model caught is visibly one opinion.
 ## What building this actually taught us
 
 The code is a few hundred lines and you could rebuild it in an afternoon. These
-four things cost real time to discover, and they're why this repo exists.
+five things cost real time to discover, and they're why this repo exists.
 
 ### 1. Models ignore `required` in a tool schema
 
@@ -67,6 +67,27 @@ appeared on the first live run.
 `src/lib/consensus.real.test.ts` runs against a captured real five-model run.
 Capture real output early and test against it.
 
+### 5. Asking a model to merge findings over-merges
+
+Token overlap can't see paraphrase — three models calling one defect "chain
+unrelated findings", "hide distinct issues" and "join unrelated issues" share
+almost no vocabulary. So there's now an opt-in pass that asks a model to merge
+the groups lexical matching left split.
+
+Its first run against the captured fixture fused one model's "no check for user
+existence" and "no input validation on email field" behind another model's
+broader "Missing Input Validation" title — two real issues hidden behind one
+name, the exact failure the whole design tries to avoid.
+
+**The fix was cheaper than better prompting: two groups sharing a model are
+never merged.** A model that filed them as two findings is asserting they're two
+issues, and its own separation is stronger evidence than another model's
+grouping. → `src/lib/consensus-llm.ts`
+
+This one is worth generalising. When several models disagree about structure,
+the *disagreement itself* is usable signal — you rarely need a smarter judge,
+just a rule that respects what one of them already told you.
+
 ---
 
 ## Design decisions
@@ -76,10 +97,17 @@ separately. One provider failing doesn't discard the reviews that worked — the
 failure shows inline. With six reviewers, all-or-nothing throws away good work
 over one flaky provider.
 
-**Deterministic consensus, not a model call.** Grouping is plain code: category
-match plus token overlap. Free, instant, testable. A wrong merge is worse than
-no merge because it hides one issue behind another's title, so it errs toward
+**Deterministic consensus by default.** Grouping is plain code: category match
+plus token overlap. Free, instant, testable. A wrong merge is worse than no
+merge because it hides one issue behind another's title, so it errs toward
 over-splitting — a missed match only costs a duplicate row.
+
+The optional model-assisted pass (`CONSENSUS_MERGE_MODEL`) runs **once at
+submission**, never at render. Grouping is recomputed on every page view, so a
+model call inside it would re-bill on each view and make renders
+non-deterministic; the pass stores its answer on the row instead. It fails soft
+— a timeout, missing key, or malformed response is logged and the lexical
+grouping stands.
 
 **Two-layer timeouts.** SDK timeouts apply *per attempt*, so retries multiply
 wall-clock time. There's a 45s socket timeout **and** a hard 90s deadline per
@@ -172,9 +200,16 @@ npx prisma migrate deploy
 npm run dev
 ```
 
-Open `http://localhost:3000/?secret=<your APP_ACCESS_SECRET>` once. That sets an
-httpOnly cookie, and every later visit works without the query string. You'll
-need to do it once per browser and per device.
+Open `http://localhost:3000/?secret=<your APP_ACCESS_SECRET>` once. The app sets
+an httpOnly cookie and immediately redirects to the same URL without the query
+string, so the secret doesn't linger in the address bar, in `Referer` headers, or
+in later access logs. You'll need to do it once per browser and per device.
+
+The cookie holds a signed token derived from the secret, never the secret itself,
+so a captured cookie isn't a captured master credential. Rotating
+`APP_ACCESS_SECRET` invalidates every issued token. If even one history entry
+matters in your setup, send the secret as an `x-access-secret` header instead —
+same path, no redirect.
 
 ### Environment variables
 
@@ -186,6 +221,9 @@ need to do it once per browser and per device.
 | `ANTHROPIC_API_KEY` | No | Only if you repoint the Claude entry in `src/lib/models.ts` at the Anthropic API directly. |
 | `REVIEW_REQUEST_TIMEOUT_MS` | No | Per-attempt socket timeout. Default 45000. |
 | `REVIEW_DEADLINE_MS` | No | Hard ceiling per model, retries included. Default 90000. |
+| `TRUSTED_PROXY_HOPS` | No | Proxies in front of the app. Default 1. The rate-limit key is read from the *right* of `X-Forwarded-For` so the caller can't choose it. |
+| `RATE_LIMIT_GLOBAL_MAX` | No | Model calls per minute across all clients combined. Default 120. |
+| `CONSENSUS_MERGE_MODEL` | No | An OpenRouter slug enabling the consensus merge pass. Unset by default. |
 
 Access is a single shared secret — enough to keep an internal tool off the open
 internet, not a substitute for real auth. Submitted code is stored in plaintext
@@ -243,8 +281,11 @@ src/
     providers/            shared prompt + Anthropic and OpenRouter clients
     consensus.ts          groups findings describing the same issue
     validation.ts         zod schemas for input and model output
-    rate-limit.ts         budget of 30 model calls per minute per client
-  middleware.ts           shared-secret gate + security headers
+    consensus-llm.ts      optional model-assisted merge pass, off by default
+    access-token.ts       issues and verifies the signed access cookie
+    client-key.ts         rate-limit key, read from trusted proxy headers
+    rate-limit.ts         30 model calls/min per client, 120 overall
+  proxy.ts                shared-secret gate + security headers
 ```
 
 ## Prompt injection
@@ -270,9 +311,13 @@ document, sweeps for new issues, and updates the changelog.
 
 ## Known limitations
 
-- Shared-secret auth — no per-user identity or audit trail.
+- Shared-secret auth — no per-user identity or audit trail. A token proves its
+  holder presented the secret, not who they are.
 - Rate limiting is in-memory and per-process; resets on restart, doesn't
   coordinate across instances.
+- The per-client rate-limit key assumes exactly `TRUSTED_PROXY_HOPS` proxies in
+  front. Set it wrong and the key is either caller-controlled or shared by
+  everyone. The global ceiling bounds spend either way.
 - `script-src` allows `'unsafe-inline'` because Next inlines hydration scripts.
 - Consensus still splits the tail occasionally — deliberate, see above.
 
