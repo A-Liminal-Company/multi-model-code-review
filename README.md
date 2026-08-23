@@ -1,5 +1,17 @@
 # Multi-model code review
 
+> ## 📦 This repo is archived — continued as **[More Eyes](https://github.com/A-Liminal-Company/more-eyes)**
+>
+> This was a hand-curated snapshot of the web app, frozen at 2026-07-31. Development
+> continued in the original repo, which is now public under the name **More Eyes**.
+>
+> The active version has everything here plus a GitHub Action that reviews pull
+> requests, a bring-your-own-key MCP server, per-finding rationale, re-review delta
+> tracking, diff submissions, and an adversarial red-team pass that tries to build
+> each finding's exploit as a second trust signal alongside agreement.
+>
+> **Go to [A-Liminal-Company/more-eyes](https://github.com/A-Liminal-Company/more-eyes).**
+
 Paste code, have several AI models review it independently, and see where they
 agree. Bring your own OpenRouter key.
 
